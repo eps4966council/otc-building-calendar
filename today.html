@@ -678,9 +678,7 @@ body {
 const DATA_URL =
   'https://script.google.com/macros/s/AKfycbxWtIDDI_p34Ast0sKObU-2z5mp-UNApWQ9RTICJizoeXlqmY-BLu56pRgJf1Dwzonh/exec';
 
-const MAX_EVENTS = 4;
 const MAX_COMPLETED_TODAY = 1;
-const LOOKAHEAD_DAYS = 30;
 const REFRESH_INTERVAL = 5 * 60 * 1000;
 const TIME_ZONE = 'Etc/GMT+7';
 
@@ -723,11 +721,7 @@ function loadEvents() {
 
   window[callbackName] = function(data) {
     try {
-      const prepared = prepareTodayOrUpcoming(
-        Array.isArray(data) ? data : []
-      );
-
-      renderEvents(prepared);
+      displayCalendar(Array.isArray(data) ? data : []);
       showStatus('Updated');
     } finally {
       delete window[callbackName];
@@ -762,114 +756,45 @@ function vancouverDateKey(date) {
   }).format(date);
 }
 
-function addCalendarDaysToKey(dateKey, numberOfDays) {
-  const parts = String(dateKey)
-    .split('-')
-    .map(Number);
+// Reuse the live list and keep polling so Today can return without a reload.
+function displayCalendar(events) {
+  const todayKey = vancouverDateKey(new Date());
+  const today = events.filter(event => {
+    if (!event?.sortDate || event.type === 'holiday') return false;
+    const start = new Date(event.sortDate);
+    return !Number.isNaN(start.getTime()) && vancouverDateKey(start) === todayKey;
+  });
 
-  if (parts.length !== 3 || parts.some(Number.isNaN)) {
-    return dateKey;
+  const list = document.getElementById('upcoming-list');
+  if (!today.length) {
+    if (!list) {
+      const frame = document.createElement('iframe');
+      frame.id = 'upcoming-list';
+      frame.title = 'Upcoming at One Town Centre';
+      frame.src = './index.html';
+      frame.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0;z-index:10000;background:#e7f3f3';
+      document.body.appendChild(frame);
+    }
+    return;
   }
 
-  const date = new Date(
-    Date.UTC(parts[0], parts[1] - 1, parts[2])
-  );
-
-  date.setUTCDate(date.getUTCDate() + numberOfDays);
-
-  return [
-    date.getUTCFullYear(),
-    String(date.getUTCMonth() + 1).padStart(2, '0'),
-    String(date.getUTCDate()).padStart(2, '0')
-  ].join('-');
+  const now = Date.now();
+  const completed = [];
+  const active = [];
+  for (const event of today) {
+    const end = Date.parse(event.endDate);
+    const finish = Number.isNaN(end) ? Date.parse(event.sortDate) : end;
+    const isPast = !event.allDay && finish < now;
+    (isPast ? completed : active).push({ ...event, isPast, _endTimestamp: finish });
+  }
+  completed.sort((a, b) => b._endTimestamp - a._endTimestamp);
+  active.sort((a, b) => new Date(a.sortDate) - new Date(b.sortDate));
+  document.getElementById('events').classList.add('today-mode');
+  renderEvents(completed.slice(0, MAX_COMPLETED_TODAY).concat(active).slice(0, 3));
+  list?.remove();
 }
 
-/* EVENT FILTERING */
-
-function prepareEvents(events) {
-  const now = new Date();
-  const todayKey = vancouverDateKey(now);
-  const cutoffKey = addCalendarDaysToKey(
-    todayKey,
-    LOOKAHEAD_DAYS
-  );
-
-  const completedToday = [];
-  const upcoming = [];
-
-  events.forEach(event => {
-    if (!event || !event.sortDate) return;
-
-    const start = new Date(event.sortDate);
-    if (Number.isNaN(start.getTime())) return;
-
-    const startKey = vancouverDateKey(start);
-
-    if (startKey < todayKey || startKey > cutoffKey) {
-      return;
-    }
-
-    const holiday = event.type === 'holiday';
-
-    if (holiday) {
-      upcoming.push({
-        ...event,
-        isPast: false
-      });
-      return;
-    }
-
-    const parsedEnd = event.endDate
-      ? new Date(event.endDate)
-      : start;
-
-    const end = Number.isNaN(parsedEnd.getTime())
-      ? start
-      : parsedEnd;
-
-    const occursToday = startKey === todayKey;
-    const hasEnded =
-      !event.allDay &&
-      occursToday &&
-      end.getTime() < now.getTime();
-
-    if (hasEnded) {
-      completedToday.push({
-        ...event,
-        isPast: true,
-        _endTimestamp: end.getTime()
-      });
-    } else {
-      upcoming.push({
-        ...event,
-        isPast: false
-      });
-    }
-  });
-
-  /*
-    Keep only the most recently completed event today.
-    Sorting newest-first means a just-completed event is
-    retained instead of an event from earlier in the day.
-  */
-
-  completedToday.sort((a, b) => {
-    return b._endTimestamp - a._endTimestamp;
-  });
-
-  upcoming.sort((a, b) => {
-    return new Date(a.sortDate) - new Date(b.sortDate);
-  });
-
-  return completedToday
-    .slice(0, MAX_COMPLETED_TODAY)
-    .concat(upcoming)
-    .slice(0, MAX_EVENTS);
-}
-
-/* RENDERING */
-
-function prepareTodayOrUpcoming(events) {  const now = new Date();  const todayKey = vancouverDateKey(now);  const completedToday = [];  const currentAndUpcomingToday = [];  events.forEach(event => {    if (!event || !event.sortDate) return;    const start = new Date(event.sortDate);    if (Number.isNaN(start.getTime())) return;    if (vancouverDateKey(start) !== todayKey) return;    const parsedEnd = event.endDate      ? new Date(event.endDate)      : start;    const end = Number.isNaN(parsedEnd.getTime())      ? start      : parsedEnd;    const hasEnded =      event.type !== 'holiday' &&      !event.allDay &&      end.getTime() < now.getTime();    const prepared = {      ...event,      isPast: hasEnded,      _endTimestamp: end.getTime()    };    if (hasEnded) {      completedToday.push(prepared);    } else {      currentAndUpcomingToday.push(prepared);    }  });  completedToday.sort((a, b) =>    b._endTimestamp - a._endTimestamp  );  currentAndUpcomingToday.sort((a, b) =>    new Date(a.sortDate) - new Date(b.sortDate)  );  const todayEvents = completedToday    .slice(0, MAX_COMPLETED_TODAY)    .concat(currentAndUpcomingToday)    .slice(0, 3);  const container = document.getElementById('events');  const heading = document.getElementById('heading');  if (todayEvents.length) {    container.classList.add('today-mode');    heading.textContent = 'Today at One Town Centre';    return todayEvents;  }  container.classList.remove('today-mode');  heading.textContent = 'Upcoming at One Town Centre';  return prepareEvents(events);}function renderEvents(events) {
+function renderEvents(events) {
   const container = document.getElementById('events');
 
   if (!events.length) {
